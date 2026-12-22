@@ -1,0 +1,134 @@
+<h2><%= l(:label_config_sync) %></h2>
+
+<div class="splitcontent">
+  <div class="splitcontentleft">
+    <fieldset class="box">
+      <legend><%= l(:label_config_sync_export) %></legend>
+      <p class="info"><%= l(:label_config_sync_export_desc) %></p>
+
+      <%= form_tag config_sync_export_path, method: :post, data: { turbo: false } do %>
+        <p><strong><%= l(:label_config_sync_sections) %></strong></p>
+        <% @all_sections.each do |sec| %>
+          <label class="block" style="display:block; margin-bottom:4px;">
+            <%= check_box_tag 'sections[]', sec, true, id: "export_sec_#{sec}" %>
+            <%= l("label_config_sync_section_#{sec}") %>
+          </label>
+        <% end %>
+        <p style="margin-top:12px;">
+          <%= submit_tag l(:button_config_sync_export), class: 'button-positive' %>
+        </p>
+      <% end %>
+    </fieldset>
+  </div>
+
+  <div class="splitcontentright">
+    <fieldset class="box">
+      <legend><%= l(:label_config_sync_import) %></legend>
+      <p class="info"><%= l(:label_config_sync_import_desc) %></p>
+
+      <%= form_tag config_sync_import_path, method: :post, multipart: true, data: { turbo: false } do %>
+        <p>
+          <label for="config_file"><strong><%= l(:label_config_sync_file) %></strong></label><br />
+          <%= file_field_tag :config_file, accept: 'application/json,.json', required: true %>
+        </p>
+
+        <p>
+          <label for="overlay_file"><%= l(:label_config_sync_overlay_file) %></label><br />
+          <%= file_field_tag :overlay_file, accept: 'application/json,.json' %>
+        </p>
+
+        <p><strong><%= l(:label_config_sync_sections) %></strong></p>
+        <% @all_sections.each do |sec| %>
+          <label class="block" style="display:block; margin-bottom:4px;">
+            <%= check_box_tag 'sections[]', sec, @selected_sections.include?(sec), id: "import_sec_#{sec}" %>
+            <%= l("label_config_sync_section_#{sec}") %>
+          </label>
+        <% end %>
+
+        <p style="margin-top:10px;"><strong><%= l(:label_config_sync_options) %></strong></p>
+        <label class="block" style="display:block; margin-bottom:4px;">
+          <%= check_box_tag :deactivate_unlisted_enumerations, '1', params[:deactivate_unlisted_enumerations] == '1' %>
+          <%= l(:label_config_sync_opt_deactivate_enum) %>
+        </label>
+        <label class="block" style="display:block; margin-bottom:4px;">
+          <%= check_box_tag :replace_possible_values, '1', params[:replace_possible_values] == '1' %>
+          <%= l(:label_config_sync_opt_replace_pv) %>
+        </label>
+        <label class="block" style="display:block; margin-bottom:4px;">
+          <%= check_box_tag :replace_scoped_workflows, '1', params[:replace_scoped_workflows].nil? ? true : params[:replace_scoped_workflows] == '1' %>
+          <%= l(:label_config_sync_opt_replace_wf) %>
+        </label>
+
+        <p style="margin-top:14px;">
+          <%= button_tag l(:button_config_sync_preview), type: 'submit', name: 'commit_mode', value: 'preview' %>
+          <%= button_tag l(:button_config_sync_apply), type: 'submit', name: 'commit_mode', value: 'apply',
+                         onclick: "return confirm('确认要将配置正式写入当前站点数据库吗？建议先备份数据库并完成预检。');",
+                         style: 'margin-left:8px;' %>
+        </p>
+      <% end %>
+    </fieldset>
+  </div>
+</div>
+
+<% if @result.present? %>
+  <div class="box" style="margin-top:16px;">
+    <h3>
+      <%= @result[:dry_run] ? l(:label_config_sync_result_preview) : l(:label_config_sync_result_applied) %>
+      (Redmine <%= @result[:source_redmine_version] %> &rarr; <%= @result[:target_redmine_version] %>)
+    </h3>
+
+    <table class="list">
+      <thead>
+        <tr>
+          <th>模块</th>
+          <th>新增 (Created)</th>
+          <th>更新 (Updated)</th>
+          <th>跳过 (Skipped)</th>
+          <th>停用 (Deactivated)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @result[:stats].each do |sec, counts| %>
+          <tr>
+            <td><strong><%= sec %></strong></td>
+            <td><%= counts[:created] %></td>
+            <td><%= counts[:updated] %></td>
+            <td><%= counts[:skipped] %></td>
+            <td><%= counts[:deactivated] %></td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+
+    <% if @result[:warnings].present? %>
+      <div class="warning" style="margin-top:12px;">
+        <strong><%= l(:label_config_sync_warnings) %>:</strong>
+        <ul>
+          <% @result[:warnings].each do |w| %>
+            <li><%= w %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <% if @result.dig(:id_map, :custom_fields).present? %>
+      <h4 style="margin-top:14px;"><%= l(:label_config_sync_id_map) %></h4>
+      <table class="list">
+        <thead>
+          <tr>
+            <th>自定义属性 (Type:Name)</th>
+            <th>当前站点 ID</th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @result[:id_map][:custom_fields].each do |k, v| %>
+            <tr>
+              <td><%= k %></td>
+              <td><code><%= v %></code></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    <% end %>
+  </div>
+<% end %>
