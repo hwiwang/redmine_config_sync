@@ -24,7 +24,7 @@ module RedmineConfigSync
 
     def initialize(primary_data, overlay_data: nil, options: {})
       @primary = primary_data || {}
-      @overlay = overlay_data
+      @overlay = nil
       @options = options || {}
       requested = Array(@options[:sections]).map(&:to_s)
       @sections = requested.empty? ? Exporter::ALL_SECTIONS : (Exporter::ALL_SECTIONS & requested)
@@ -39,12 +39,13 @@ module RedmineConfigSync
         custom_fields: {},
         trackers: {},
         roles: {},
-        issue_statuses: {}
+        issue_statuses: {},
+        groups: {}
       }
     end
 
     def import
-      merged = merge_payloads(@primary, @overlay)
+      merged = @primary.is_a?(Hash) ? @primary : {}
 
       ActiveRecord::Base.transaction do
         import_enumerations(merged['enumerations']) if run_section?('enumerations', merged)
@@ -137,9 +138,19 @@ module RedmineConfigSync
 
     def merge_named_list(base_items, ov_cfg)
       map = {}
-      Array(base_items).each { |item| map[item['name']] = item }
-      Array(ov_cfg['remove_names']).each { |name| map.delete(name) }
-      Array(ov_cfg['add']).each { |item| map[item['name']] = (map[item['name']] || {}).merge(item) }
+      Array(base_items).each do |item|
+        key = item.is_a?(Hash) ? (item['name'] || item['lastname']).to_s : item.to_s
+        map[key] = item unless key.empty?
+      end
+      Array(ov_cfg['remove_names']).each { |name| map.delete(name.to_s) }
+      Array(ov_cfg['add']).each do |item|
+        next unless item.is_a?(Hash)
+
+        key = (item['name'] || item['lastname']).to_s
+        next if key.empty?
+
+        map[key] = (map[key] || {}).merge(item)
+      end
       map.values
     end
 
@@ -165,7 +176,10 @@ module RedmineConfigSync
 
       mapping.each do |key, klass|
         items = enums[key]
-        next unless items.is_a?(Array) && !items.empty?
+        unless items.is_a?(Array) && !items.empty?
+          @warnings << "Enumerations '#{key}': empty or missing in payload, skipped."
+          next
+        end
 
         imported_names = []
         items.each_with_index do |item, idx|
@@ -256,13 +270,17 @@ module RedmineConfigSync
       managed_queue = []
 
       items.each_with_index do |item, idx|
+        next unless item.is_a?(Hash)
+
         name = item['name'].to_s.strip
         next if name.empty?
 
         rec = Role.where(builtin: 0).find_or_initialize_by(name: name)
         is_new = rec.new_record?
+        rec.type = 'Role' if rec.respond_to?(:type=) && rec.type.blank?
         rec.position = item['position'] || (idx + 1)
-        rec.assignable = !!item['assignable'] unless item['assignable'].nil?
+        rec.builtin = 0 if rec.respond_to?(:builtin=)
+        rec.assignable = item.key?('assignable') && !item['assignable'].nil? ? !!item['assignable'] : true
         rec.issues_visibility = item['issues_visibility'] if item['issues_visibility'].present?
         rec.users_visibility = item['users_visibility'] if item['users_visibility'].present?
         rec.time_entries_visibility = item['time_entries_visibility'] if item['time_entries_visibility'].present?
@@ -279,7 +297,17 @@ module RedmineConfigSync
           rec.permissions = (wanted & valid_perms).map(&:to_sym)
         end
 
+        if rec.respond_to?(:workflow_role=) && item['workflow_role_name'].present?
+          wf_role = Role.find_by(name: item['workflow_role_name'])
+          rec.workflow_role = wf_role if wf_role
+        end
+
         rec.save!
+        if rec.respond_to?(:builtin) && (rec.builtin.to_i != 0 || (Role.column_names.include?('type') && rec.type != 'Role'))
+          cols = { builtin: 0, assignable: true }
+          cols[:type] = 'Role' if Role.column_names.include?('type')
+          rec.update_columns(cols)
+        end
         @id_map[:roles][rec.name] = rec.id
         @stats['roles'][is_new ? :created : :updated] += 1
 
@@ -298,12 +326,16 @@ module RedmineConfigSync
       return unless items.is_a?(Array)
 
       items.each do |item|
+        next unless item.is_a?(Hash)
+
         name = (item['name'] || item['lastname']).to_s.strip
         next if name.empty?
 
         rec = Group.where(type: 'Group').find_or_initialize_by(lastname: name)
+        rec.type = 'Group' if rec.respond_to?(:type=)
         is_new = rec.new_record?
         rec.save!
+        @id_map[:groups][rec.lastname] = rec.id
         @stats['groups'][is_new ? :created : :updated] += 1
       end
     end
@@ -396,9 +428,13 @@ module RedmineConfigSync
                       []
                     end
       permissions = wf_data.is_a?(Hash) ? Array(wf_data['permissions']) : []
-      return if transitions.empty? && permissions.empty?
+      if transitions.empty? && permissions.empty?
+        @warnings << 'Workflows: transitions and permissions are both empty in payload, skipped.'
+        return
+      end
 
       roles_by_name = Role.where(builtin: 0).pluck(:name, :id).to_h
+      roles_by_name.merge!(Role.where(type: 'BuiltinRole').pluck(:name, :id).to_h) if Role.column_names.include?('type')
       trackers_by_name = Tracker.pluck(:name, :id).to_h
       statuses_by_name = IssueStatus.pluck(:name, :id).to_h
       cfs_by_name = IssueCustomField.pluck(:name, :id).to_h
@@ -417,12 +453,15 @@ module RedmineConfigSync
       end
 
       transitions.each do |wf|
+        next unless wf.is_a?(Hash)
+
         rid = roles_by_name[wf['role_name']]
         tid = trackers_by_name[wf['tracker_name']]
         new_sid = statuses_by_name[wf['new_status_name']]
         old_sid = wf['old_status_name'].nil? ? 0 : statuses_by_name[wf['old_status_name']]
 
         unless rid && tid && new_sid && !old_sid.nil?
+          @warnings << "Workflow transition skipped (missing role/tracker/status): role=#{wf['role_name'].inspect}, tracker=#{wf['tracker_name'].inspect}, #{wf['old_status_name'].inspect} -> #{wf['new_status_name'].inspect}"
           @stats['workflow_transitions'][:skipped] += 1
           next
         end
@@ -431,28 +470,36 @@ module RedmineConfigSync
           role_id: rid,
           tracker_id: tid,
           old_status_id: old_sid,
-          new_status_id: new_sid,
-          author: !!wf['author'],
-          assignee: !!wf['assignee']
+          new_status_id: new_sid
         )
         is_new = rec.new_record?
+        rec.author = !!wf['author']
+        rec.assignee = !!wf['assignee']
         rec.save!
         @stats['workflow_transitions'][is_new ? :created : :updated] += 1
       end
 
       permissions.each do |wp|
+        next unless wp.is_a?(Hash)
+
         rid = roles_by_name[wp['role_name']]
         tid = trackers_by_name[wp['tracker_name']]
         old_sid = wp['old_status_name'].nil? ? 0 : statuses_by_name[wp['old_status_name']]
 
         field_name = if wp['custom_field_name'].present?
                        cf_id = cfs_by_name[wp['custom_field_name']]
-                       cf_id ? cf_id.to_s : nil
+                       if cf_id.nil?
+                         @warnings << "Workflow permission skipped (missing custom field '#{wp['custom_field_name']}'): role=#{wp['role_name'].inspect}, tracker=#{wp['tracker_name'].inspect}"
+                         @stats['workflow_permissions'][:skipped] += 1
+                         next
+                       end
+                       cf_id.to_s
                      else
                        wp['field_name']
                      end
 
         unless rid && tid && !old_sid.nil? && field_name.present? && wp['rule'].present?
+          @warnings << "Workflow permission skipped (missing scope/field/rule): role=#{wp['role_name'].inspect}, tracker=#{wp['tracker_name'].inspect}, field=#{field_name.inspect}"
           @stats['workflow_permissions'][:skipped] += 1
           next
         end

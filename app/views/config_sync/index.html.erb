@@ -32,11 +32,6 @@
           <%= file_field_tag :config_file, accept: 'application/json,.json', required: true %>
         </p>
 
-        <p>
-          <label for="overlay_file"><%= l(:label_config_sync_overlay_file) %></label><br />
-          <%= file_field_tag :overlay_file, accept: 'application/json,.json' %>
-        </p>
-
         <p><strong><%= l(:label_config_sync_sections) %></strong></p>
         <% @all_sections.each do |sec| %>
           <label class="block" style="display:block; margin-bottom:4px;">
@@ -60,15 +55,72 @@
         </label>
 
         <p style="margin-top:14px;">
-          <%= button_tag l(:button_config_sync_preview), type: 'submit', name: 'commit_mode', value: 'preview' %>
-          <%= button_tag l(:button_config_sync_apply), type: 'submit', name: 'commit_mode', value: 'apply',
-                         onclick: "return confirm('确认要将配置正式写入当前站点数据库吗？建议先备份数据库并完成预检。');",
-                         style: 'margin-left:8px;' %>
+          <%= button_tag 'Step 1: 预检 (Dry-run)', type: 'submit', name: 'commit_mode', value: 'dry_run',
+                         class: 'button-positive' %>
         </p>
       <% end %>
     </fieldset>
   </div>
 </div>
+
+<% if @preview_result.present? %>
+  <div class="box" style="margin-top:16px;">
+    <h3>
+      <%= l(:label_config_sync_result_preview) %> (Step 1: Dry-run)
+      (Redmine <%= @preview_result[:source_redmine_version] %> &rarr; <%= @preview_result[:target_redmine_version] %>)
+    </h3>
+
+    <table class="list">
+      <thead>
+        <tr>
+          <th>模块</th>
+          <th>新增 (Created)</th>
+          <th>更新 (Updated)</th>
+          <th>跳过 (Skipped)</th>
+          <th>停用 (Deactivated)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% @preview_result[:stats].each do |sec, counts| %>
+          <tr>
+            <td><strong><%= sec %></strong></td>
+            <td><%= counts[:created] %></td>
+            <td><%= counts[:updated] %></td>
+            <td><%= counts[:skipped] %></td>
+            <td><%= counts[:deactivated] %></td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+
+    <% if @preview_result[:warnings].present? %>
+      <div class="warning" style="margin-top:12px;">
+        <strong><%= l(:label_config_sync_warnings) %>:</strong>
+        <ul>
+          <% @preview_result[:warnings].each do |w| %>
+            <li><%= w %></li>
+          <% end %>
+        </ul>
+      </div>
+    <% end %>
+
+    <% if @staging_token.present? %>
+      <%= form_tag config_sync_import_path, method: :post, data: { turbo: false }, style: 'margin-top:14px;' do %>
+        <%= hidden_field_tag :staging_token, @staging_token %>
+        <%= hidden_field_tag :commit_mode, 'apply_staged' %>
+        <% Array(@staged_sections).each do |sec| %>
+          <%= hidden_field_tag 'sections[]', sec %>
+        <% end %>
+        <% (@staged_options || {}).each do |k, v| %>
+          <%= hidden_field_tag k, v %>
+        <% end %>
+        <%= submit_tag 'Step 2: 确认并正式导入',
+                       class: 'button-positive',
+                       onclick: "return confirm('已核对 Dry-run 预检结果，确认要将配置正式写入当前站点数据库吗？');" %>
+      <% end %>
+    <% end %>
+  </div>
+<% end %>
 
 <% if @result.present? %>
   <div class="box" style="margin-top:16px;">
